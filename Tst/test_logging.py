@@ -7,6 +7,8 @@ from Src.Dtos.log_category_enum import log_category_enum
 from Src.Dtos.log_event_dto import log_event_dto
 from Src.Logics.log_publisher import log_publisher
 from Src.Logics.log_observer import log_observer
+from Src.Logics.metrics_observer import metrics_observer
+from Src.Logics.error_observer import error_observer
 from Src.Logics.storage_manager import storage_manager
 from Src.Models.settings_model import settings_model
 from Src.Models.receipt_model import receipt_model
@@ -497,3 +499,129 @@ def test_contains_settings_event_api_put_settings():
         __unsubscribe(observer)
         if previous.strip():
             client.put("/api/settings", json={"boss_name": previous})
+
+"""
+Проверить рассылку одного события многим наблюдателям (broadcast).
+Одно событие получают log_observer, metrics_observer и error_observer:
+каждый обрабатывает его независимо по-своему
+"""
+def test_broadcast_one_event_many_observers(tmp_path):
+    # Подготовка
+    file_observer = log_observer(str(tmp_path / "broadcast.jsonl"))
+    metrics = metrics_observer()
+    errors = error_observer()
+    __subscribe(file_observer)
+    __subscribe(metrics)
+    __subscribe(errors)
+
+    try:
+        # Действие
+        log_publisher().crud(
+            "create", entity=storage_manager.receipt_key(),
+            unique_code="broadcast", message="Сущность создана"
+        )
+
+        # Проверки
+        # Журнал: событие записано в файл
+        assert file_observer.count == 1
+        assert file_observer.failures == 0
+
+        # Метрики: событие учтено в счетчиках
+        assert metrics.total == 1
+        assert metrics.by_category().get(log_category_enum.CRUD.value) == 1
+        assert metrics.by_status().get("success") == 1
+        assert metrics.by_operation().get("create") == 1
+
+        # Ошибки: событие success игнорируется
+        assert errors.count == 0
+        assert errors.last is None
+    finally:
+        __unsubscribe(file_observer)
+        __unsubscribe(metrics)
+        __unsubscribe(errors)
+
+"""
+Проверить обработку ошибки всеми наблюдателями.
+Событие error попадает в журнал, в метрики и в алерты error_observer
+"""
+def test_broadcast_error_event_all_observers(tmp_path):
+    # Подготовка
+    file_observer = log_observer(str(tmp_path / "errors.jsonl"))
+    metrics = metrics_observer()
+    errors = error_observer()
+    __subscribe(file_observer)
+    __subscribe(metrics)
+    __subscribe(errors)
+
+    try:
+        # Действие
+        failed = log_event_dto(log_category_enum.SETTINGS, "update")
+        failed.status = "error"
+        failed.message = "Некорректный параметр"
+        log_publisher().publish(failed)
+
+        # Проверки
+        assert file_observer.count == 1
+        assert metrics.total == 1
+        assert metrics.errors == 1
+        assert metrics.by_status().get("error") == 1
+
+        assert errors.count == 1
+        assert errors.last.operation == "update"
+        assert errors.last.status == "error"
+        assert errors.alerts()[0].message == "Некорректный параметр"
+    finally:
+        __unsubscribe(file_observer)
+        __unsubscribe(metrics)
+        __unsubscribe(errors)
+
+"""
+Проверить независимость наблюдателей при отписке.
+Отписанный наблюдатель не получает событие, остальные продолжают работать
+"""
+def test_unsubscribe_one_observer_others_keep_working(tmp_path):
+    # Подготовка
+    metrics = metrics_observer()
+    errors = error_observer()
+    __subscribe(metrics)
+    __subscribe(errors)
+
+    try:
+        # Действие: отписываем метрики, ошибки остаются подписаны
+        __unsubscribe(metrics)
+        log_publisher().crud("delete", entity=storage_manager.receipt_key(),
+                             message="Сущность удалена")
+
+        # Проверки
+        assert metrics.total == 0
+        assert errors.count == 0
+
+        # Действие: событие с ошибкой после отписки метрик
+        failed = log_event_dto(log_category_enum.CRUD, "delete")
+        failed.status = "error"
+        log_publisher().publish(failed)
+
+        # Проверки
+        assert metrics.total == 0
+        assert errors.count == 1
+    finally:
+        __unsubscribe(metrics)
+        __unsubscribe(errors)
+
+"""
+Проверить сброс метрик наблюдателя.
+После reset все счетчики обнуляются
+"""
+def test_reset_metrics_observer_reset():
+    # Подготовка
+    metrics = metrics_observer()
+    metrics.update(log_event_dto(log_category_enum.WEB, "get_entities"))
+
+    # Действие
+    metrics.reset()
+
+    # Проверки
+    assert metrics.total == 0
+    assert metrics.by_category() == {}
+    assert metrics.by_status() == {}
+    assert metrics.by_operation() == {}

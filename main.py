@@ -6,6 +6,8 @@ from Src.Logics.model_factory import model_factory
 from Src.Logics.filter_prototype import filter_prototype
 from Src.Logics.log_publisher import log_publisher
 from Src.Logics.log_observer import log_observer
+from Src.Logics.metrics_observer import metrics_observer
+from Src.Logics.error_observer import error_observer
 from Src.Logics.web_log import web_log
 from Src.Services.osv_service import osv_service
 from Src.Dtos.filter_dto import filter_dto
@@ -21,10 +23,15 @@ import sys
 
 api = connexion.FlaskApp(__name__, specification_dir="./")
 
-# Журнал операций (шаблон "Наблюдатель"): наблюдатель подписывается на издатель
-# событий до начала работы приложения, чтобы фиксировать все операции системы
+# Журнал операций (шаблон "Наблюдатель"): одно событие издателя
+# обрабатывают несколько независимых наблюдателей, подписанных до
+# начала работы приложения. Каждый реагирует по-своему:
+# log_observer пишет журнал в файл, metrics_observer считает
+# статистику, error_observer накапливает алерты ошибок
 log_observer = log_observer()
 log_publisher().subscribe(log_observer)
+log_publisher().subscribe(metrics_observer())
+log_publisher().subscribe(error_observer())
 
 settings_manager = settings_manager()
 settings_manager.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "settings.json"))
