@@ -1,4 +1,6 @@
 from Src.Core.abstract_manager import abstract_manager
+from Src.Core.abstract_subject import abstract_subject
+from Src.Dtos.entity_delete_dto import entity_delete_dto
 from Src.Models.range_model import range_model
 from Src.Models.group_model import group_model
 from Src.Models.storage_model import storage_model
@@ -14,9 +16,11 @@ from Src.Dtos.log_category_enum import log_category_enum
 from Src.Logics.log_publisher import log_publisher
 
 """
-Реализация менеджера для управления и кеширования доменных сущностей
+Реализация менеджера для управления и кеширования доменных сущностей.
+Менеджер является наблюдаемым объектом: после удаления номенклатуры
+он уведомляет подписанных наблюдателей для постобработки данных
 """
-class storage_manager(abstract_manager):
+class storage_manager(abstract_manager, abstract_subject):
     # Набор данных
     __data = {}
     # Текущие настройки
@@ -210,6 +214,8 @@ class storage_manager(abstract_manager):
     """
     Удалить сущность из коллекции.
     Удаление запрещено, если на сущность ссылаются другие доменные сущности.
+    После удаления номенклатуры наблюдатели выполняют постобработку:
+    исключают номенклатуру из состава рецептов
     Успешное удаление и ошибка фиксируются в журнале операций
     """
     def remove(self, key: str, unique_code: str) -> None:
@@ -233,6 +239,9 @@ class storage_manager(abstract_manager):
         self.__log("delete", key, unique_code, "Сущность удалена", {
             "name": str(getattr(target, "name", ""))
         })
+
+        if key == storage_manager.nomenclature_key():
+            self.notify(entity_delete_dto(key, target))
 
 
     """
@@ -285,6 +294,9 @@ class storage_manager(abstract_manager):
         keys = storage_manager.domains().keys()
         for key in keys:
             self.__data[ key ] = []
+
+        from Src.Logics.receipt_cleanup_observer import receipt_cleanup_observer
+        self.subscribe(receipt_cleanup_observer(self))
 
     """
     Генерация данных
